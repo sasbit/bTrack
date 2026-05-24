@@ -1,4 +1,4 @@
-# Bachelorarbeit — Bayesian droplet tracking with a symmetric merge hypothesis
+#Bayesian droplet tracking with a symmetric merge hypothesis
 
 Code, documentation, and analysis pipeline for my Bachelor thesis. This project extends the open-source **bTrack** multi-object tracker [1] with a two-way **merge hypothesis** that is the time-reverse dual of the existing branching hypothesis, enabling the global track optimizer to
 model droplet coalescence events.
