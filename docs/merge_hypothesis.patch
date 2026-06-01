@@ -1,0 +1,293 @@
+diff --git a/btrack/btypes.py b/btrack/btypes.py
+index 2c5e405..425e33a 100644
+--- a/btrack/btypes.py
++++ b/btrack/btypes.py
+@@ -87,6 +87,8 @@ class PyTrackObject(ctypes.Structure):
+ 
+     """
+ 
++    # _fields_ liest is the C-compatible layout. These are what C++ sees when Python passes a PyTrackObject through ctypes 
++    # the bite-level layout must match that of types.h exactly or we'll get memory corruption
+     _fields_: ClassVar[list] = [
+         ("ID", ctypes.c_long),
+         ("x", ctypes.c_double),
+@@ -100,6 +102,8 @@ class PyTrackObject(ctypes.Structure):
+         ("features", ctypes.POINTER(ctypes.c_double)),
+     ]
+ 
++    # python-only attributes, these aren't passed down to the C++ engine 
++    # here one can store arbitrary metadata (area, intensity, custom features)
+     def __init__(self):
+         super().__init__()
+         self.dummy = False
+@@ -347,7 +351,7 @@ class Tracklet:
+     properties can be accesses as attributes, e.g: track.x returns the track
+     x values.
+     """
+-
++    # constructo only stores references
+     def __init__(
+         self,
+         ID: int,
+diff --git a/btrack/core.py b/btrack/core.py
+index 3cfa5a0..8595972 100644
+--- a/btrack/core.py
++++ b/btrack/core.py
+@@ -126,11 +126,12 @@ class BayesianTracker:
+     ):
+         """Initialise the BayesianTracker C++ engine and parameters."""
+ 
+-        # load the library, get an instance of the engine
++        # load the library, get an instance of the C++ engine
+         self._initialised = False
+-        self._lib = libwrapper.get_library()
+-        self._engine = self._lib.new_interface(verbose)
+-
++        self._lib = libwrapper.get_library() #handle to all C++ functions
++        self._engine = self._lib.new_interface(verbose) # calls new_interface in C++ - this creates an Interfacewrapper which owns the C++ BayesianTracker, TrackManager, and HypothesisEngine
++        # essentially an opaque pointer passed into every subsequent C++ call.
++        
+         if not verbose:
+             logger.setLevel(logging.WARNING)
+ 
+@@ -141,13 +142,15 @@ class BayesianTracker:
+         self._lib.set_update_mode(self._engine, self.configuration.update_method.value)
+ 
+         # default parameters and space for stored objects
+-        self._objects: list[btypes.PyTrackObject] = []
++        self._objects: list[btypes.PyTrackObject] = [] # epmty list to store the python-side copy of all PyTrackObject --> relevant for when building the Tracklet objects from integer referneces
++
+         self._frame_range = [0, 0]
+ 
+     def __enter__(self):
+         logger.info("Starting BayesianTracker session")
+         return self
+ 
++    # function to free th C++ engine from the current instance
+     def __exit__(self, exc_type, exc_value, traceback):
+         logger.info("Ending BayesianTracker session")
+         self._lib.del_interface(self._engine)
+@@ -322,6 +325,7 @@ class BayesianTracker:
+ 
+         self._lib.set_volume(self._engine, np.array(volume, dtype=float))
+ 
++    # this function sends the Kalman filter matrices to the C++ engine in a single call
+     def _motion_model(self, model: models.MotionModel) -> None:
+         """Set a new motion model. Must be of type MotionModel, either loaded
+         from file or instantiating a MotionModel.
+@@ -379,6 +383,7 @@ class BayesianTracker:
+         """Return the list of objects added through the append method."""
+         return self._objects
+ 
++    # function that appaneds the existing track objects with the new detections
+     def append(self, objects: Union[list[btypes.PyTrackObject], npt.NDArray]) -> None:
+         """Append a single track object, or list of objects to the stack. Note
+         that the tracker will automatically order these by frame number, so the
+@@ -391,8 +396,10 @@ class BayesianTracker:
+             A list of objects to track.
+         """
+ 
++        # localizations_to_objects is the function that the binary mask numpy array and returns the PytTrackObjects
+         objects = localizations_to_objects(objects)
+ 
++        # for loop checks whether all objects are of proper PyTrackObject type
+         for idx, obj in enumerate(objects):
+             if not isinstance(obj, btypes.PyTrackObject):
+                 raise TypeError("track_object must be a `PyTrackObject`")
+@@ -406,7 +413,7 @@ class BayesianTracker:
+             self._frame_range[1] = max(obj.t, self._frame_range[1])
+             _ = self._lib.append(self._engine, obj)
+ 
+-        # store a copy of the list of objects
++        # store a copy of the list of objects on the python side to reconstruct tracks from integer references
+         self._objects += objects
+ 
+     def _stats(self, info_ptr: ctypes.pointer) -> btypes.PyTrackingInfo:
+@@ -482,6 +489,8 @@ class BayesianTracker:
+                 f" - Inserted {self.n_dummies} dummy objects to fill tracking gaps"
+             )
+ 
++    # initiates the actual run for the instance on each 'step' or frame: Kalman filtern, beliefmatrix construction, greedy linking etc.
++    # Python drives the loop and reads statistics back from C++
+     def step(self, n_steps: int = 1) -> btypes.PyTrackingInfo | None:
+         """Run an iteration (or more) of the tracking. Mostly for interactive
+         mode tracking."""
+diff --git a/btrack/include/hypothesis.h b/btrack/include/hypothesis.h
+index c42a70a..0674743 100644
+--- a/btrack/include/hypothesis.h
++++ b/btrack/include/hypothesis.h
+@@ -241,6 +241,8 @@ private:
+   void hypothesis_link(TrackletPtr a_trk, TrackletPtr a_trk_lnk);
+   void hypothesis_branch(TrackletPtr a_trk, TrackletPtr a_trk_c0,
+                          TrackletPtr a_trk_c1);
++  // declaring the prototype for the merge hypothesis in the HypothesisEngine class
++  void hypothesis_merge(TrackletPtr a_trk, TrackletPtr a_trk_p0, TrackletPtr a_trk_p1);
+ 
+   // calculation of probabilities
+   double P_TP(TrackletPtr a_trk) const;
+diff --git a/btrack/optimise/optimiser.py b/btrack/optimise/optimiser.py
+index db4b885..be71165 100644
+--- a/btrack/optimise/optimiser.py
++++ b/btrack/optimise/optimiser.py
+@@ -211,6 +211,9 @@ class TrackOptimiser:
+         b = matrix(1.0, (2 * N, 1), "d")
+ 
+         # now try to solve it!!!
++        # G is the inequality constraint required by GLPK, bTrack doesn't require an inequality constraint
++        # so G is just a matrix with zero-entries
++        # the same goes for the right-hand side vector h 
+         status, x = ilp(-rho, -G, h, A, b, Ix, B, options=self.options)
+ 
+         # log the warning if not optimal solution
+diff --git a/btrack/src/hypothesis.cc b/btrack/src/hypothesis.cc
+index 051a7cb..96788bd 100644
+--- a/btrack/src/hypothesis.cc
++++ b/btrack/src/hypothesis.cc
+@@ -16,6 +16,9 @@
+ 
+ #include "hypothesis.h"
+ 
++#include <map>
++#include <utility>
++
+ // safe log function
+ double safe_log(double value) {
+   if (value <= 0.)
+@@ -205,6 +208,13 @@ void HypothesisEngine::create(void) {
+ 
+   TrackletPtr trk;
+ 
++  // reverse map (child -> parents) built during the branch pass so we can
++  // generate the symmetric merge hypotheses in a second pass without scanning
++  // the cube twice. A child is "merge-eligible" if two or more candidate
++  // parents end within (dist_thresh, time_thresh) of its start.
++  std::map<unsigned int, std::vector<TrackletPtr>> parents_of_child;
++  std::map<unsigned int, TrackletPtr> child_by_id;
++
+   // loop through trajectories
+   for (size_t i = 0; i < m_num_tracks; i++) {
+     // PROVIDE SOME DEBUG INFO
+@@ -257,6 +267,12 @@ void HypothesisEngine::create(void) {
+       // append this to conflicts
+       conflicts.push_back(this_trk);
+ 
++      // record (trk -> this_trk) for the symmetric merge pass:
++      // viewed from this_trk's perspective, trk is a candidate parent ending
++      // near this_trk's start
++      parents_of_child[this_trk->ID].push_back(trk);
++      child_by_id[this_trk->ID] = this_trk;
++
+     } // j
+ 
+     // if we have conflicts, this may mean divisions have occurred
+@@ -286,6 +302,32 @@ void HypothesisEngine::create(void) {
+       } // q
+     } // p
+   }
++
++  // --- symmetric merge pass ---
++  // For every child that has >=2 candidate parents, emit one merge hypothesis
++  // per pair (mirror of the branch pair-loop above). Each pair represents:
++  //
++  //   parent_one.end + parent_two.end  -->  child.start
++  //
++  // The (dist_thresh, time_thresh) gate is inherited from the branch pass: we
++  // only consider parents that already passed link_distance/link_time gating.
++  if (hypothesis_allowed(TYPE_Pmrge)) {
++    for (const auto &kv : parents_of_child) {
++      const std::vector<TrackletPtr> &parents = kv.second;
++      if (parents.size() < 2)
++        continue;
++
++      TrackletPtr child = child_by_id[kv.first];
++
++      for (size_t p = 0; p + 1 < parents.size(); p++) {
++        TrackletPtr trk_p0 = parents[p];
++        for (size_t q = p + 1; q < parents.size(); q++) {
++          TrackletPtr trk_p1 = parents[q];
++          hypothesis_merge(child, trk_p0, trk_p1);
++        }
++      }
++    }
++  }
+ }
+ 
+ // HYPOTHESES
+@@ -461,6 +503,37 @@ void HypothesisEngine::hypothesis_link(TrackletPtr a_trk,
+   }
+ }
+ 
++// MERGE HYPOTHESIS — symmetric counterpart of hypothesis_branch.
++// Two parent tracklets end near the start of the merged child tracklet:
++//
++//        trk_p0.end \
++//                    --> a_trk.start   (merged child)
++//        trk_p1.end /
++//
++// In ILP terms the merge consumes the *termination* slots of both parents and
++// the *initialization* slot of the merged child (see TrackOptimiser).
++void HypothesisEngine::hypothesis_merge(TrackletPtr a_trk,
++                                        TrackletPtr a_trk_p0,
++                                        TrackletPtr a_trk_p1) {
++  if (hypothesis_allowed(TYPE_Pmrge)) {
++    Hypothesis h_mrge(TYPE_Pmrge, a_trk);
++    h_mrge.trk_parent_one_ID = a_trk_p0;
++    h_mrge.trk_parent_two_ID = a_trk_p1;
++    h_mrge.probability = safe_log(P_merge(a_trk_p0, a_trk_p1, a_trk)) +
++                         0.5 * safe_log(P_TP(a_trk)) +
++                         0.5 * safe_log(P_TP(a_trk_p0)) +
++                         0.5 * safe_log(P_TP(a_trk_p1));
++    m_hypotheses.push_back(h_mrge);
++
++    if (manager->get_store_candidate_graph()) {
++      manager->push_edge(a_trk_p0->track.back(), a_trk->track.front(),
++                         std::exp(h_mrge.probability), GRAPH_EDGE_hyperlink);
++      manager->push_edge(a_trk_p1->track.back(), a_trk->track.front(),
++                         std::exp(h_mrge.probability), GRAPH_EDGE_hyperlink);
++    }
++  }
++}
++
+ void HypothesisEngine::hypothesis_branch(TrackletPtr a_trk,
+                                          TrackletPtr a_trk_c0,
+                                          TrackletPtr a_trk_c1) {
+@@ -716,3 +789,39 @@ double HypothesisEngine::P_branch(TrackletPtr a_trk, TrackletPtr a_trk_c0,
+ 
+   return std::exp(-(weight * daughter_angle) / (2. * m_params.lambda_branch));
+ }
++
++// MERGE HYPOTHESIS — symmetric counterpart of P_branch.
++//
++// Two parent tracklets terminate, a single child tracklet starts. Ideal merge
++// geometry has the two parents approaching the child from opposite sides
++// (cos(angle) = -1 between the two child-to-parent vectors), exactly mirroring
++// the "anti-parallel daughters" prior used in P_branch.
++//
++// Args (mirroring P_branch's signature):
++//   a_trk_m0 / a_trk_m1 — the two candidate parent tracklets
++//   a_trk               — the merged-child tracklet
++double HypothesisEngine::P_merge(TrackletPtr a_trk_m0, TrackletPtr a_trk_m1,
++                                 TrackletPtr a_trk) const {
++  // vectors from the merged child's start back to each parent's end
++  Eigen::Vector3d d_p0, d_p1;
++  d_p0 = a_trk_m0->track.back()->position() - a_trk->track.front()->position();
++  d_p1 = a_trk_m1->track.back()->position() - a_trk->track.front()->position();
++
++  // dot product of unit vectors: -1 == ideal (parents on opposite sides),
++  // +1 == worst case (parents on same side)
++  double dot_product = d_p0.normalized().transpose() * d_p1.normalized();
++
++  // Droplets do not carry metaphase/anaphase state, so the state-conditioned
++  // weight tree in P_branch collapses to the "OTHER" branch. We discount by
++  // the apoptosis probability of each parent for symmetry (a dying track
++  // should be a worse merge candidate, exactly as a dying daughter degrades
++  // P_branch).
++  double weight =
++      WEIGHT_OTHER + 10. * P_dead(a_trk_m0) + 10. * P_dead(a_trk_m1);
++
++  // erf-warped angle term, identical scaling to P_branch
++  double parent_angle = 1.0 - ((1.0 - std::erf(dot_product * 3.0)) / 2.0);
++
++  // reuse lambda_branch as the merge soft-margin (no separate parameter yet)
++  return std::exp(-(weight * parent_angle) / (2.0 * m_params.lambda_branch));
++}
