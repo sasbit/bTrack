@@ -22,6 +22,9 @@ docs/          Design notes, deep-dives, and the merge-hypothesis patch
                  btrack_deep_dive.md    — algorithm walkthrough (Kalman, ILP, etc.)
                  btrack_architecture.md — code-level architecture reference
 figures/       Diagnostic PNGs (filter sweeps, frame-dropoff plots, etc.)
+transformer/   Transformer-tracking experiments: pretrained Trackastra baseline,
+               bTrack vs Trackastra comparison, and a merge-capable model trained
+               on synthetic data. See transformer/README.md.
 data/          Gitignored — see "Data" below
 ```
 
