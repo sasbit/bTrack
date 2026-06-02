@@ -1,0 +1,50 @@
+# Large raw data
+data/*.tif
+data/*.h5
+data/*.hdf5
+data/*.mat
+!data/.gitkeep
+
+# Python environments
+.venv/
+venv/
+env/
+
+# Python caches / build
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# macOS / IDE
+.DS_Store
+.vscode/
+.idea/
+
+# bTrack compiled outputs
+btrack/btrack/libs/*.dylib
+btrack/btrack/libs/*.so
+btrack/btrack/libs/*.dll
+btrack/btrack/libs/*.lib
+btrack/btrack/obj/*.o
+btrack/btrack/include/eigen/
+
+# Vendored upstream source (cloned, not part of this project)
+external/
+
+# Trained model weights
+transformer/merge_training/model_merge/
+
+# Scratch
+*_executed.ipynb
+*.tmp
+*.bak
